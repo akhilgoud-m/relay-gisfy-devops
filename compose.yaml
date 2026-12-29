@@ -1,0 +1,26 @@
+services:
+  db:
+    build: db
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      POSTGRES_DB: relay-gisfy
+    volumes: ["notes:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U postgres -d relay-gisfy"]
+      interval: 5s
+      retries: 20
+  api:
+    build: api
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGDATABASE: relay-gisfy
+      PGPASSWORD: ${DB_PASSWORD}
+  web:
+    build: web
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: [api]
+volumes:
+  notes: {}

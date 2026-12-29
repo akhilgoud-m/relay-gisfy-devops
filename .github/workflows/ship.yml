@@ -1,0 +1,74 @@
+name: Relay
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: relay-gisfy-stockholm
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - uses: hashicorp/setup-terraform@v3
+        with: {terraform_version: 1.11.4, terraform_wrapper: false}
+      - run: |
+          terraform -chdir=infra fmt -check
+          terraform -chdir=infra init -backend=false
+          terraform -chdir=infra validate
+      - name: Build and test all three containers
+        run: |
+          export DB_PASSWORD=$(openssl rand -hex 24)
+          docker compose up -d --build
+          curl -fsS --retry 15 --retry-delay 3 --retry-all-errors http://localhost:8080/api/notes
+          BASE_URL=http://localhost:8080 node api/test.mjs
+          docker compose down -v
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/main' && vars.ENABLE_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    environment: stockholm
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      DOCKER_USER: ${{ vars.DOCKER_USER }}
+      TF_VAR_key_name: ${{ vars.KEY_NAME }}
+      TF_VAR_ami: ${{ vars.UBUNTU_AMI }}
+      TF_VAR_viewer_ip: ${{ vars.VIEWER_IP }}
+      BUCKET: ${{ vars.STATE_BUCKET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: {terraform_version: 1.11.4, terraform_wrapper: false}
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKER_USER }}
+          password: ${{ secrets.DOCKER_TOKEN }}
+      - name: Publish versioned images
+        run: |
+          for service in web api db; do
+            image="$DOCKER_USER/relay-gisfy-$service:$GITHUB_SHA"
+            docker build -t "$image" "$service"
+            docker push "$image"
+          done
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: eu-north-1
+      - name: Apply isolated Terraform plan
+        run: |
+          export TF_VAR_runner_ip=$(curl -4fsS https://checkip.amazonaws.com)
+          terraform -chdir=infra init -backend-config="bucket=$BUCKET"
+          terraform -chdir=infra plan -out=ship.tfplan -input=false
+          terraform -chdir=infra show -json ship.tfplan | jq -e 'all(.resource_changes[]; (.change.actions | index("delete")) == null)'
+          terraform -chdir=infra apply -input=false ship.tfplan
+      - name: Join EC2 nodes and roll out Relay
+        env:
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+        run: bash deploy.sh
