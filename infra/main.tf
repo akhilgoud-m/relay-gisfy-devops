@@ -94,7 +94,7 @@ resource "aws_security_group" "web" {
 resource "aws_instance" "node" {
   count                  = 2
   ami                    = var.ami
-  instance_type          = "t3.medium"
+  instance_type          = "t3.small"
   key_name               = var.key_name
   subnet_id              = aws_subnet.node[count.index].id
   vpc_security_group_ids = count.index == 0 ? [aws_security_group.nodes.id, aws_security_group.web.id] : [aws_security_group.nodes.id]
